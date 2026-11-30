@@ -21,14 +21,14 @@ def workbook_result(source, extraction):
     }
 
 
-def unprocessed_result(source, status, reason):
+def unprocessed_result(source, status, reason, worksheet=None):
 
     return {
         "name": source["name"],
         "path": source["path"],
         "status": status,
         "reason": reason,
-        "worksheet": None,
+        "worksheet": worksheet,
         "headers": None,
         "records": [],
         "extraction": None
@@ -56,13 +56,18 @@ def summarise_batch(results):
     }
 
 
+def workbook_count(results):
+
+    return len({result["name"] for result in processed_results(results)})
+
+
 def standard_gaps(results):
 
     gaps = []
 
     for result in processed_results(results):
         for item in result["extraction"]["standard"]["unmatched"]:
-            gaps.append({"name": result["name"], **item})
+            gaps.append({"name": result["name"], "worksheet": result["worksheet"], **item})
 
     return gaps
 
@@ -97,9 +102,20 @@ def original_format_problem(results):
     return None
 
 
+def attribute(record, result):
+
+    # Internal attribution only; the exported template does not include these keys
+    return {
+        **record,
+        "source": result["name"],
+        "source_path": result["path"],
+        "source_worksheet": result["worksheet"]
+    }
+
+
 def consolidate_standard(results):
 
-    # Each workbook was mapped with its own headers when it was processed; here the records are only joined in order
+    # Each worksheet was mapped with its own headers when it was processed; here the records are only joined in order
     processed = processed_results(results)
     standards = [result["extraction"]["standard"] for result in processed]
 
@@ -108,7 +124,7 @@ def consolidate_standard(results):
         "headers": standards[0]["headers"],
         "chinese_headers": standards[0]["chinese_headers"],
         "records": [
-            {**record, "source": result["name"]}
+            attribute(record, result)
             for result, standard in zip(processed, standards)
             for record in standard["records"]
         ]
@@ -122,5 +138,9 @@ def consolidate_original(results):
     return {
         "worksheet": consolidated_title(processed),
         "headers": processed[0]["headers"],
-        "records": [record for result in processed for record in result["records"]]
+        "records": [
+            attribute(record, result)
+            for result in processed
+            for record in result["records"]
+        ]
     }

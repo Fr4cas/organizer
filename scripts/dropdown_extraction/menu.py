@@ -5,7 +5,8 @@ from scripts.dropdown_extraction.workbook_selector import (
     pick_workbooks,
     add_workbooks,
     load_workbook_file,
-    select_worksheet,
+    select_worksheets,
+    ask_yes_no,
     close_workbook,
     WorkbookLoadError
 )
@@ -21,6 +22,7 @@ from scripts.dropdown_extraction.batch_processor import (
     standard_gaps,
     summarise_batch,
     unprocessed_result,
+    workbook_count,
     workbook_result
 )
 from scripts.dropdown_extraction.exporter import (
@@ -481,7 +483,7 @@ def run_consolidated_export(results):
     payload = consolidate_standard(results) if standard else consolidate_original(results)
 
     file_name = build_export_name(
-        f"consolidated_{len(processed)}_workbooks",
+        f"consolidated_{workbook_count(results)}_workbooks",
         "",
         "",
         suffix="_standard" if standard else ""
@@ -501,21 +503,6 @@ def print_workbook_list(title, paths):
     for number, path in enumerate(paths, start=1):
         print(f"[{number}] {path.name}")
         print(f"    {path}")
-
-
-def ask_yes_no(question):
-
-    while True:
-
-        answer = input(question).strip().upper()
-
-        if answer == "Y":
-            return True
-
-        if answer == "N":
-            return False
-
-        print("Please enter Y or N.")
 
 
 def select_workbooks():
@@ -578,8 +565,30 @@ def close_sources(sources):
 
 
 # --------------------------------------------------
-# 9. Workbook processing and summary
+# 9. Workbook and worksheet processing
 # --------------------------------------------------
+
+def process_worksheet(source, worksheet, number, total):
+
+    print(f"\nWORKSHEET {number} of {total}: {worksheet.title}")
+
+    try:
+        extraction = run_filter_method_selection(worksheet)
+
+    except Exception as error:
+
+        # A failing worksheet is reported and the remaining worksheets are still processed
+        print(f"Failed: {error}")
+        return unprocessed_result(source, "failed", f"unexpected error: {error}", worksheet.title)
+
+    if not extraction:
+        print("Skipped: no extraction confirmed.")
+        return unprocessed_result(source, "skipped", "no extraction confirmed", worksheet.title)
+
+    extraction["workbook"] = source["path"].stem
+
+    return workbook_result(source, extraction)
+
 
 def process_workbook(source, number, total):
 
@@ -588,44 +597,29 @@ def process_workbook(source, number, total):
 
     if source["workbook"] is None:
         print(f"Skipped: {source['reason']}")
-        return unprocessed_result(source, "skipped", source["reason"])
+        return [unprocessed_result(source, "skipped", source["reason"])]
 
-    try:
+    worksheets = select_worksheets(source["workbook"], source["name"])
 
-        worksheet = select_worksheet(source["workbook"])
+    if worksheets is None:
+        print("Skipped: no worksheet selected.")
+        return [unprocessed_result(source, "skipped", "no worksheet selected")]
 
-        if worksheet is None:
-            print("Skipped: no worksheet selected.")
-            return unprocessed_result(source, "skipped", "no worksheet selected")
-
-        print(f"\nSelected worksheet: {worksheet.title}")
-
-        extraction = run_filter_method_selection(worksheet)
-
-    except Exception as error:
-
-        # A failing workbook is reported and the remaining workbooks are still processed
-        print(f"Failed: {error}")
-        return unprocessed_result(source, "failed", f"unexpected error: {error}")
-
-    if not extraction:
-        print("Skipped: no extraction confirmed.")
-        return unprocessed_result(source, "skipped", "no extraction confirmed")
-
-    extraction["workbook"] = source["path"].stem
-
-    return workbook_result(source, extraction)
+    return [
+        process_worksheet(source, worksheet, index, len(worksheets))
+        for index, worksheet in enumerate(worksheets, start=1)
+    ]
 
 
-def print_extraction_summary(results):
+def print_extraction_summary(results, workbook_total):
 
     summary = summarise_batch(results)
 
     print("\nEXTRACTION SUMMARY")
-    print(f"\nWorkbooks selected: {summary['selected']}")
-    print(f"Workbooks processed: {summary['processed']}")
-    print(f"Workbooks not processed: {summary['not_processed']}")
-    print("\nRecords per workbook:")
+    print(f"\nWorkbooks selected: {workbook_total}")
+    print(f"Worksheets processed: {summary['processed']} of {summary['selected']}")
+    print(f"Worksheets not processed: {summary['not_processed']}")
+    print("\nRecords per workbook and worksheet:")
 
     for number, result in enumerate(results, start=1):
 
@@ -634,12 +628,14 @@ def print_extraction_summary(results):
             extraction = result["extraction"]
 
             print(
-                f"  [{number}] {result['name']} ({result['worksheet']}, "
-                f"{extraction['column']} = {extraction['value']}): {len(result['records'])} records"
+                f"  [{number}] {result['name']} / {result['worksheet']} "
+                f"({extraction['column']} = {extraction['value']}): {len(result['records'])} records"
             )
 
         else:
-            print(f"  [{number}] {result['name']}: {result['status'].upper()} - {result['reason']}")
+
+            where = result["name"] if result["worksheet"] is None else f"{result['name']} / {result['worksheet']}"
+            print(f"  [{number}] {where}: {result['status'].upper()} - {result['reason']}")
 
     print(f"\nTotal extracted records: {summary['records']}")
 
@@ -649,7 +645,7 @@ def print_extraction_summary(results):
         print("\nStandardised fields not found (blank for that workbook's records):")
 
         for gap in gaps:
-            print(f"  {gap['name']}: {gap['field']} <- {gap['source']} ({gap['reason']})")
+            print(f"  {gap['name']} / {gap['worksheet']}: {gap['field']} <- {gap['source']} ({gap['reason']})")
 
 
 # --------------------------------------------------
@@ -675,14 +671,14 @@ def run_extraction_session():
     sources = open_sources(paths)
 
     try:
-        results = [
-            process_workbook(source, number, len(sources))
-            for number, source in enumerate(sources, start=1)
-        ]
+        results = []
+
+        for number, source in enumerate(sources, start=1):
+            results.extend(process_workbook(source, number, len(sources)))
     finally:
         close_sources(sources)
 
-    print_extraction_summary(results)
+    print_extraction_summary(results, len(sources))
 
     summary = summarise_batch(results)
 
