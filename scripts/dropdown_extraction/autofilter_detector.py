@@ -1,18 +1,8 @@
-
-from datetime import date, datetime, time
-
+﻿
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.cell_range import CellRange
 
-from scripts.dropdown_extraction.dropdown_detector import format_value
-
-
-# --------------------------------------------------
-# Configuration
-# --------------------------------------------------
-
-BLANK_LABEL = "(Blanks)"
-EMPTY_TEXT_LABEL = "(Empty text)"
+from scripts.dropdown_extraction.extractor import value_key, value_display
 
 
 # --------------------------------------------------
@@ -81,6 +71,14 @@ def build_filter_columns(worksheet, filter_range):
 
     has_data = last_row >= first_row
 
+    # The whole filter range is one extraction region: every column of the range, rows below the header
+    region = {
+        "header_row": header_row,
+        "min_col": bounds.min_col,
+        "max_col": bounds.max_col,
+        "row_spans": [(first_row, last_row)] if has_data else []
+    }
+
     columns = []
 
     for index, col in enumerate(range(bounds.min_col, bounds.max_col + 1)):
@@ -95,11 +93,13 @@ def build_filter_columns(worksheet, filter_range):
             values = []
 
         columns.append({
+            "col": col,
             "letter": letter,
             "header": read_header(worksheet, filter_range, col, index, header_row),
             "range": data_range,
             "source": filter_range["source"],
-            "values": values
+            "values": values,
+            "region": region
         })
 
     return columns
@@ -108,55 +108,6 @@ def build_filter_columns(worksheet, filter_range):
 # --------------------------------------------------
 # 3. Distinct values
 # --------------------------------------------------
-
-def value_key(value):
-
-    # Keys keep types apart, so the number 1 and the text "1" stay distinct
-    if value is None:
-        return ("blank",)
-
-    if isinstance(value, str) and value == "":
-        return ("empty text",)
-
-    if isinstance(value, bool):
-        return ("bool", value)
-
-    if isinstance(value, (int, float)):
-        return ("number", float(value))
-
-    if isinstance(value, (date, time)):
-        return (type(value).__name__, value)
-
-    return ("text", str(value))
-
-
-def value_display(value):
-
-    if value is None:
-        return BLANK_LABEL
-
-    if isinstance(value, str) and value == "":
-        return EMPTY_TEXT_LABEL
-
-    if isinstance(value, bool):
-        return "TRUE" if value else "FALSE"
-
-    if isinstance(value, (int, float)):
-        return format_value(value)
-
-    if isinstance(value, datetime):
-        if value.time() == time(0):
-            return value.strftime("%Y-%m-%d")
-        return value.strftime("%Y-%m-%d %H:%M:%S")
-
-    if isinstance(value, date):
-        return value.isoformat()
-
-    if isinstance(value, time):
-        return value.strftime("%H:%M:%S")
-
-    return str(value)
-
 
 def collect_distinct_values(worksheet, col, first_row, last_row):
 

@@ -1,5 +1,6 @@
 
 
+
 from scripts.dropdown_extraction.workbook_selector import (
     pick_workbook,
     load_workbook_file,
@@ -9,6 +10,7 @@ from scripts.dropdown_extraction.workbook_selector import (
 )
 from scripts.dropdown_extraction.dropdown_detector import detect_dropdowns
 from scripts.dropdown_extraction.autofilter_detector import detect_autofilters
+from scripts.dropdown_extraction.extractor import extract_records
 
 
 # --------------------------------------------------
@@ -34,7 +36,82 @@ def print_menu():
 
 
 # --------------------------------------------------
-# 2. Dropdown column selection
+# 2. Shared value selection and extraction
+# --------------------------------------------------
+
+def print_values(values):
+
+    print("\nAVAILABLE VALUES\n")
+
+    for number, value in enumerate(values, start=1):
+        print(f"[{number}] {value['display']}")
+
+    print("\n[B] Back")
+
+
+def select_value(values):
+
+    while True:
+
+        print_values(values)
+
+        choice = input("\nSelect value: ").strip().upper()
+
+        if choice == "B":
+            return None
+
+        if choice.isdigit() and 1 <= int(choice) <= len(values):
+            return values[int(choice) - 1]
+
+        print("Invalid value number.")
+
+
+def print_extraction_preview(worksheet, column, selected, count):
+
+    print("\nEXTRACTION PREVIEW")
+    print(f"\nWorksheet: {worksheet.title}")
+    print(f"Selected column: {column['header']}")
+    print(f"Selected value: {selected['display']}")
+    print(f"\nMatching records: {count}")
+
+
+def run_extraction(worksheet, column):
+
+    if not column["values"]:
+        print("\nNo values are available in this column.")
+        return None
+
+    selected = select_value(column["values"])
+
+    if selected is None:
+        print("Value selection cancelled.")
+        return None
+
+    extraction = extract_records(worksheet, column, selected)
+    count = len(extraction["records"])
+
+    print_extraction_preview(worksheet, column, selected, count)
+
+    if count == 0:
+        print("\nNo matching records.")
+        return None
+
+    if input("\nProceed with extraction? (Y/N): ").strip().upper() != "Y":
+        print("Extraction cancelled.")
+        return None
+
+    print(f"\nExtraction confirmed. {count} records retained in memory.")
+
+    return {
+        "worksheet": worksheet.title,
+        "column": column["header"],
+        "value": selected["display"],
+        **extraction
+    }
+
+
+# --------------------------------------------------
+# 3. Data Validation dropdown selection
 # --------------------------------------------------
 
 def print_skipped_rules(skipped):
@@ -75,23 +152,6 @@ def select_dropdown_column(columns):
         print("Invalid column number.")
 
 
-def print_column_choices(column):
-
-    print(f"\nDropdown column: {column['header']} ({', '.join(column['ranges'])})")
-
-    for entry in column["entries"]:
-
-        print(f"\nSource: {entry['source']} ({entry['kind']})")
-        print(f"Ranges: {', '.join(entry['ranges'])}")
-        print("Available choices:")
-
-        if not entry["choices"]:
-            print("  (none)")
-
-        for choice in entry["choices"]:
-            print(f"  - {choice}")
-
-
 def run_dropdown_selection(worksheet):
 
     result = detect_dropdowns(worksheet)
@@ -100,19 +160,19 @@ def run_dropdown_selection(worksheet):
 
     if not result["columns"]:
         print("\nNo dropdown lists found in this worksheet.")
-        return
+        return None
 
     column = select_dropdown_column(result["columns"])
 
     if column is None:
         print("Dropdown column selection cancelled.")
-        return
+        return None
 
-    print_column_choices(column)
+    return run_extraction(worksheet, column)
 
 
 # --------------------------------------------------
-# 3. AutoFilter column selection
+# 4. AutoFilter column selection
 # --------------------------------------------------
 
 def print_autofilter_columns(columns):
@@ -142,35 +202,25 @@ def select_autofilter_column(columns):
         print("Invalid column number.")
 
 
-def print_column_values(column):
-
-    print(f"\nFILTER COLUMN: {column['header']} ({column['range'] or 'no data rows'})")
-    print(f"Source: {column['source']}")
-    print(f"Distinct values: {len(column['values'])}")
-
-    for value in column["values"]:
-        print(f"  - {value['display']}")
-
-
 def run_autofilter_selection(worksheet):
 
     result = detect_autofilters(worksheet)
 
     if not result["columns"]:
         print("\nNo AutoFilter or Excel Table filters found in this worksheet.")
-        return
+        return None
 
     column = select_autofilter_column(result["columns"])
 
     if column is None:
         print("Filter column selection cancelled.")
-        return
+        return None
 
-    print_column_values(column)
+    return run_extraction(worksheet, column)
 
 
 # --------------------------------------------------
-# 4. Filtering method selection
+# 5. Filtering method selection
 # --------------------------------------------------
 
 def print_filter_methods():
@@ -190,20 +240,25 @@ def run_filter_method_selection(worksheet):
         choice = input("\nSelect option: ").strip().upper()
 
         if choice == "B":
-            return
+            return None
 
         if choice == "1":
-            run_autofilter_selection(worksheet)
+            extraction = run_autofilter_selection(worksheet)
 
         elif choice == "2":
-            run_dropdown_selection(worksheet)
+            extraction = run_dropdown_selection(worksheet)
 
         else:
             print("Invalid choice.")
+            continue
+
+        # A confirmed extraction ends the filtering stage
+        if extraction:
+            return extraction
 
 
 # --------------------------------------------------
-# 5. Workbook and worksheet selection
+# 6. Workbook and worksheet selection
 # --------------------------------------------------
 
 def run_workbook_selection():
@@ -212,7 +267,7 @@ def run_workbook_selection():
 
     if path is None:
         print("No workbook selected.")
-        return
+        return None
 
     print(f"\nSelected workbook: {path.name}")
     print(f"Full path: {path}")
@@ -221,29 +276,32 @@ def run_workbook_selection():
         workbook = load_workbook_file(path)
     except WorkbookLoadError as error:
         print(f"Could not load workbook: {error}")
-        return
+        return None
 
     try:
         worksheet = select_worksheet(workbook)
 
         if worksheet is None:
             print("Worksheet selection cancelled.")
-            return
+            return None
 
         print(f"\nSelected worksheet: {worksheet.title}")
         print("Workbook loaded successfully.")
 
-        run_filter_method_selection(worksheet)
+        return run_filter_method_selection(worksheet)
 
     finally:
         close_workbook(workbook)
 
 
 # --------------------------------------------------
-# 6. Interactive loop
+# 7. Interactive loop
 # --------------------------------------------------
 
 def run_menu():
+
+    # Extracted records stay in memory for the session until an export stage uses them
+    retained = None
 
     while True:
 
@@ -255,7 +313,11 @@ def run_menu():
             return
 
         if choice == "1":
-            run_workbook_selection()
+
+            extraction = run_workbook_selection()
+
+            if extraction:
+                retained = extraction
 
         else:
             print("Invalid choice.")

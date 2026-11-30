@@ -4,6 +4,8 @@ import re
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.cell_range import CellRange
 
+from scripts.dropdown_extraction.extractor import value_key, value_display
+
 
 # --------------------------------------------------
 # Configuration
@@ -36,13 +38,10 @@ def parse_direct_list(formula):
     return formula[1:-1].replace('""', '"').split(",")
 
 
-def format_value(value):
+def make_choice(value):
 
-    # Excel stores whole numbers as floats internally, e.g. 3.0 displays as 3
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-
-    return str(value)
+    # Choices keep their typed value so they match cells of the same type
+    return {"value": value, "display": value_display(value)}
 
 
 def find_sheet(workbook, name):
@@ -92,7 +91,7 @@ def read_range(worksheet, match):
             if cell.value is None or str(cell.value).strip() == "":
                 continue
 
-            choices.append(format_value(cell.value))
+            choices.append(make_choice(cell.value))
 
     return choices
 
@@ -117,7 +116,7 @@ def resolve_source(formula, worksheet, allow_name=True):
     text = formula.strip()
 
     if len(text) >= 2 and text.startswith('"') and text.endswith('"'):
-        return "direct list", parse_direct_list(text)
+        return "direct list", [make_choice(text) for text in parse_direct_list(text)]
 
     if "[" in text or "]" in text:
         raise UnsupportedSource("external workbook reference is not supported")
@@ -170,6 +169,24 @@ def find_header(worksheet, col, first_row):
 # 3. Detection
 # --------------------------------------------------
 
+def distinct_choices(entries):
+
+    seen = set()
+    values = []
+
+    # The same value can come from several rules in one column; it is offered once
+    for entry in entries:
+        for choice in entry["choices"]:
+
+            key = value_key(choice["value"])
+
+            if key not in seen:
+                seen.add(key)
+                values.append(choice)
+
+    return values
+
+
 def detect_dropdowns(worksheet):
 
     columns = {}
@@ -205,8 +222,9 @@ def detect_dropdowns(worksheet):
         for cell_range in rule.sqref.ranges:
             for col, coord in split_by_column(cell_range):
 
-                column = columns.setdefault(col, {"entries": {}, "first_row": cell_range.min_row})
+                column = columns.setdefault(col, {"entries": {}, "first_row": cell_range.min_row, "spans": []})
                 column["first_row"] = min(column["first_row"], cell_range.min_row)
+                column["spans"].append((cell_range.min_row, cell_range.max_row))
 
                 entry = column["entries"].setdefault(rule_number, {
                     "ranges": [],
@@ -222,11 +240,20 @@ def detect_dropdowns(worksheet):
 
         column = columns[col]
         entries = list(column["entries"].values())
+        header_row = column["first_row"] - 1 if column["first_row"] > 1 else None
 
         dropdown_columns.append({
+            "col": col,
             "header": find_header(worksheet, col, column["first_row"]),
             "ranges": [coord for entry in entries for coord in entry["ranges"]],
-            "entries": entries
+            "entries": entries,
+            "values": distinct_choices(entries),
+            "region": {
+                "header_row": header_row,
+                "min_col": 1,
+                "max_col": worksheet.max_column,
+                "row_spans": column["spans"]
+            }
         })
 
     return {"columns": dropdown_columns, "skipped": skipped}
