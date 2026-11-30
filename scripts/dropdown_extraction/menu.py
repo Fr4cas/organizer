@@ -11,6 +11,14 @@ from scripts.dropdown_extraction.workbook_selector import (
 from scripts.dropdown_extraction.dropdown_detector import detect_dropdowns
 from scripts.dropdown_extraction.autofilter_detector import detect_autofilters
 from scripts.dropdown_extraction.extractor import extract_records
+from scripts.dropdown_extraction.exporter import (
+    build_export_name,
+    default_output_dir,
+    export_records,
+    pick_output_folder,
+    sanitize_file_name,
+    ExportError
+)
 
 
 # --------------------------------------------------
@@ -100,7 +108,7 @@ def run_extraction(worksheet, column):
         print("Extraction cancelled.")
         return None
 
-    print(f"\nExtraction confirmed. {count} records retained in memory.")
+    print(f"\nExtraction confirmed. {count} records ready for export.")
 
     return {
         "worksheet": worksheet.title,
@@ -258,7 +266,96 @@ def run_filter_method_selection(worksheet):
 
 
 # --------------------------------------------------
-# 6. Workbook and worksheet selection
+# 6. Export
+# --------------------------------------------------
+
+def print_export_options(file_name):
+
+    print("\nEXPORT OPTIONS")
+    print(f"\nFilename: {file_name}")
+    print(f"Default destination: {default_output_dir()}\n")
+    print("[1] Export to default output folder")
+    print("[2] Choose a different destination folder")
+    print("[3] Change filename")
+    print("[4] Cancel export")
+
+
+def change_file_name(file_name):
+
+    new_name = sanitize_file_name(input("\nNew filename: "))
+
+    if new_name is None:
+        print("Filename not changed.")
+        return file_name
+
+    print(f"Filename set to: {new_name}")
+    return new_name
+
+
+def print_export_completed(path, extraction):
+
+    print("\nEXPORT COMPLETED")
+    print(f"\nFilename: {path.name}")
+    print(f"Records exported: {len(extraction['records'])}")
+    print(f"Columns exported: {len(extraction['headers'])}")
+    print(f"Output location: {path}")
+
+
+def run_export_menu(extraction):
+
+    file_name = build_export_name(extraction["workbook"], extraction["column"], extraction["value"])
+
+    while True:
+
+        print_export_options(file_name)
+
+        choice = input("\nSelect option: ").strip().upper()
+
+        if choice == "1":
+            destination = default_output_dir()
+
+        elif choice == "2":
+
+            destination = pick_output_folder()
+
+            if destination is None:
+                print("Folder selection cancelled.")
+                continue
+
+        elif choice == "3":
+            file_name = change_file_name(file_name)
+            continue
+
+        elif choice == "4":
+            print("Export cancelled.")
+            return
+
+        else:
+            print("Invalid choice.")
+            continue
+
+        count = len(extraction["records"])
+
+        if input(f"\nExport {count} records to {destination / file_name}? (Y/N): ").strip().upper() != "Y":
+            print("Export not confirmed.")
+            continue
+
+        try:
+            path = export_records(extraction, destination, file_name)
+        except ExportError as error:
+            print(f"Export failed: {error}")
+            continue
+
+        if path.name != file_name:
+            print(f"A file with this name already exists. Saved as: {path.name}")
+
+        print_export_completed(path, extraction)
+        input("\nPress Enter to return to the main menu...")
+        return
+
+
+# --------------------------------------------------
+# 7. Workbook and worksheet selection
 # --------------------------------------------------
 
 def run_workbook_selection():
@@ -288,20 +385,21 @@ def run_workbook_selection():
         print(f"\nSelected worksheet: {worksheet.title}")
         print("Workbook loaded successfully.")
 
-        return run_filter_method_selection(worksheet)
+        extraction = run_filter_method_selection(worksheet)
+
+        if extraction:
+            extraction["workbook"] = path.stem
+            run_export_menu(extraction)
 
     finally:
         close_workbook(workbook)
 
 
 # --------------------------------------------------
-# 7. Interactive loop
+# 8. Interactive loop
 # --------------------------------------------------
 
 def run_menu():
-
-    # Extracted records stay in memory for the session until an export stage uses them
-    retained = None
 
     while True:
 
@@ -313,11 +411,7 @@ def run_menu():
             return
 
         if choice == "1":
-
-            extraction = run_workbook_selection()
-
-            if extraction:
-                retained = extraction
+            run_workbook_selection()
 
         else:
             print("Invalid choice.")
