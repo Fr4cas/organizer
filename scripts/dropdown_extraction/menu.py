@@ -11,6 +11,7 @@ from scripts.dropdown_extraction.workbook_selector import (
 from scripts.dropdown_extraction.dropdown_detector import detect_dropdowns
 from scripts.dropdown_extraction.autofilter_detector import detect_autofilters
 from scripts.dropdown_extraction.extractor import extract_records
+from scripts.dropdown_extraction.standardizer import standardize_records
 from scripts.dropdown_extraction.exporter import (
     build_export_name,
     default_output_dir,
@@ -301,9 +302,68 @@ def print_export_completed(path, extraction):
     print(f"Output location: {path}")
 
 
+def print_export_formats():
+
+    print("\nEXPORT FORMAT\n")
+    print("[1] Original format export")
+    print("[2] Standardised format export")
+    print("[3] Cancel export")
+
+
+def select_export_format():
+
+    while True:
+
+        print_export_formats()
+
+        choice = input("\nSelect option: ").strip().upper()
+
+        if choice == "1":
+            return "original"
+
+        if choice == "2":
+            return "standard"
+
+        if choice == "3":
+            return None
+
+        print("Invalid choice.")
+
+
+def print_unmatched_fields(unmatched):
+
+    if not unmatched:
+        return
+
+    print("\nSource columns not found (target columns will be blank):")
+
+    for item in unmatched:
+        print(f"  {item['field']} <- {item['source']} ({item['reason']})")
+
+
 def run_export_menu(extraction):
 
-    file_name = build_export_name(extraction["workbook"], extraction["column"], extraction["value"])
+    export_format = select_export_format()
+
+    if export_format is None:
+        print("Export cancelled.")
+        return
+
+    standard = export_format == "standard"
+
+    # The filename is built from the source extraction, which carries the workbook name
+    file_name = build_export_name(
+        extraction["workbook"],
+        extraction["column"],
+        extraction["value"],
+        suffix="_standard" if standard else ""
+    )
+
+    if standard:
+        payload = standardize_records(extraction)
+        print_unmatched_fields(payload["unmatched"])
+    else:
+        payload = extraction
 
     while True:
 
@@ -334,14 +394,14 @@ def run_export_menu(extraction):
             print("Invalid choice.")
             continue
 
-        count = len(extraction["records"])
+        count = len(payload["records"])
 
         if input(f"\nExport {count} records to {destination / file_name}? (Y/N): ").strip().upper() != "Y":
             print("Export not confirmed.")
             continue
 
         try:
-            path = export_records(extraction, destination, file_name)
+            path = export_records(payload, destination, file_name, standard=standard)
         except ExportError as error:
             print(f"Export failed: {error}")
             continue
@@ -349,7 +409,7 @@ def run_export_menu(extraction):
         if path.name != file_name:
             print(f"A file with this name already exists. Saved as: {path.name}")
 
-        print_export_completed(path, extraction)
+        print_export_completed(path, payload)
         input("\nPress Enter to return to the main menu...")
         return
 

@@ -4,11 +4,12 @@ import tempfile
 import tkinter as tk
 import unicodedata
 from datetime import date, datetime, time
+from math import ceil
 from pathlib import Path
 from tkinter import filedialog
 
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from scripts.dropdown_extraction.extractor import value_display
@@ -32,6 +33,17 @@ INVALID_SHEET_CHARS = "[]:*?/\\"
 RESERVED_FILE_NAMES = {"CON", "PRN", "AUX", "NUL"} | {f"{prefix}{number}" for prefix in ("COM", "LPT") for number in range(1, 10)}
 
 HEADER_FILL = PatternFill("solid", fgColor="D9E1F2")
+STANDARD_ENGLISH_FILL = PatternFill("solid", fgColor="DDEBF7")
+STANDARD_CHINESE_FILL = PatternFill("solid", fgColor="BDD7EE")
+THIN_BORDER = Border(
+    left=Side(style="thin"),
+    right=Side(style="thin"),
+    top=Side(style="thin"),
+    bottom=Side(style="thin")
+)
+STANDARD_SUBJECT_FIELD = "pSubject"
+STANDARD_SUBJECT_WIDTH = 60
+STANDARD_MAX_WIDTH = 30
 
 
 class ExportError(Exception):
@@ -58,7 +70,7 @@ def clean_part(text, max_length):
     return cleaned.strip()[:max_length].rstrip(". ")
 
 
-def build_export_name(workbook_name, column_name, value_name):
+def build_export_name(workbook_name, column_name, value_name, suffix=""):
 
     parts = [
         clean_part(workbook_name, MAX_PART_LENGTH),
@@ -71,7 +83,7 @@ def build_export_name(workbook_name, column_name, value_name):
     if stem.upper() in RESERVED_FILE_NAMES:
         stem = f"_{stem}"
 
-    return stem + EXPORT_EXTENSION
+    return stem + suffix + EXPORT_EXTENSION
 
 
 def sanitize_file_name(user_text):
@@ -204,6 +216,74 @@ def build_workbook(extraction):
     return workbook
 
 
+def format_standard_sheet(sheet, headers, rows):
+
+    column_count = len(headers)
+    last_column = get_column_letter(column_count)
+    last_row = 2 + len(rows)
+
+    for row_index, fill in ((1, STANDARD_ENGLISH_FILL), (2, STANDARD_CHINESE_FILL)):
+        for cell in sheet[row_index]:
+            cell.font = Font(bold=True)
+            cell.fill = fill
+            cell.border = THIN_BORDER
+            cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+
+    subject_index = headers.index(STANDARD_SUBJECT_FIELD)
+
+    for row in sheet.iter_rows(min_row=3, max_row=last_row, max_col=column_count):
+        for cell in row:
+            cell.border = THIN_BORDER
+            cell.alignment = Alignment(vertical="top", wrap_text=cell.column - 1 == subject_index)
+
+    sheet.freeze_panes = "A3"
+    sheet.auto_filter.ref = f"A2:{last_column}{last_row}"
+
+    for number in range(1, column_count + 1):
+
+        if number - 1 == subject_index:
+            width = STANDARD_SUBJECT_WIDTH
+        else:
+            texts = [sheet.cell(row=1, column=number).value, sheet.cell(row=2, column=number).value]
+            texts += ["" if row[number - 1] is None else value_display(row[number - 1]) for row in rows]
+            width = min(max(display_width(str(text)) for text in texts) + 2, STANDARD_MAX_WIDTH)
+
+        sheet.column_dimensions[get_column_letter(number)].width = max(width, 10)
+
+    # Excel does not fit wrapped rows automatically when the file is written, so set the height for long subjects
+    for row_number, row in enumerate(rows, start=3):
+
+        text = "" if row[subject_index] is None else value_display(row[subject_index])
+        lines = ceil(display_width(text) / STANDARD_SUBJECT_WIDTH) if text else 1
+
+        if lines > 1:
+            sheet.row_dimensions[row_number].height = 15 * lines
+
+
+def build_standard_workbook(standard):
+
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = safe_sheet_title(standard["worksheet"])
+
+    rows = [record["values"] for record in standard["records"]]
+
+    # Row 1 holds the English field names and row 2 the Chinese headers; data starts in row 3
+    for col_number, value in enumerate(standard["headers"], start=1):
+        write_cell(sheet.cell(row=1, column=col_number), value)
+
+    for col_number, value in enumerate(standard["chinese_headers"], start=1):
+        write_cell(sheet.cell(row=2, column=col_number), value)
+
+    for row_number, values in enumerate(rows, start=3):
+        for col_number, value in enumerate(values, start=1):
+            write_cell(sheet.cell(row=row_number, column=col_number), value)
+
+    format_standard_sheet(sheet, standard["headers"], rows)
+
+    return workbook
+
+
 # --------------------------------------------------
 # 3. Export
 # --------------------------------------------------
@@ -220,7 +300,7 @@ def remove_partial(partial):
         pass
 
 
-def export_records(extraction, folder, file_name):
+def export_records(extraction, folder, file_name, standard=False):
 
     if folder.exists() and not folder.is_dir():
         raise ExportError(f"The destination is not a folder: {folder}")
@@ -239,7 +319,8 @@ def export_records(extraction, folder, file_name):
         os.close(handle)
         partial = Path(partial_name)
 
-        build_workbook(extraction).save(partial)
+        workbook = build_standard_workbook(extraction) if standard else build_workbook(extraction)
+        workbook.save(partial)
 
         # os.rename fails rather than replacing if the name was taken in the meantime
         os.rename(partial, path)
