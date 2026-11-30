@@ -1,6 +1,7 @@
 
 
 from pathlib import Path
+import os
 
 import tkinter as tk
 from tkinter import filedialog
@@ -26,18 +27,54 @@ class WorkbookLoadError(Exception):
 
 
 # --------------------------------------------------
-# 1. Workbook file dialog
+# 1. Workbook selection
 # --------------------------------------------------
 
-def pick_workbook():
+def file_identity(path):
+
+    try:
+        info = os.stat(path)
+    except OSError:
+        info = None
+
+    # The same file reached through a mapped drive or a network (UNC) path shares its volume and file index
+    if info is not None and info.st_ino:
+        return ("file", info.st_dev, info.st_ino)
+
+    return ("path", os.path.normcase(os.path.abspath(path)))
+
+
+def add_workbooks(selected, candidates):
+
+    # Adds to the selected list in place and keeps everything already selected
+    known = {file_identity(path) for path in selected}
+    added = []
+    duplicates = []
+
+    for path in candidates:
+
+        identity = file_identity(path)
+
+        if identity in known:
+            duplicates.append(path)
+            continue
+
+        known.add(identity)
+        selected.append(path)
+        added.append(path)
+
+    return added, duplicates
+
+
+def pick_workbooks():
 
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
 
     try:
-        selected = filedialog.askopenfilename(
-            title="Select an Excel workbook",
+        selected = filedialog.askopenfilenames(
+            title="Select Excel workbooks",
             filetypes=[("Excel workbooks", "*.xlsx *.xlsm")]
         )
     finally:
@@ -46,7 +83,8 @@ def pick_workbook():
     if not selected:
         return None
 
-    return Path(selected).resolve()
+    # Paths keep the order in which the dialog returned them
+    return [Path(path).resolve() for path in selected]
 
 
 # --------------------------------------------------

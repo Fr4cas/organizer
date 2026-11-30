@@ -157,7 +157,7 @@ def safe_sheet_title(name):
     return cleaned or "Sheet"
 
 
-def write_cell(cell, value):
+def write_cell(cell, value, date_separator="-"):
 
     cell.value = value
 
@@ -166,9 +166,13 @@ def write_cell(cell, value):
         cell.data_type = "s"
 
     if isinstance(value, datetime):
-        cell.number_format = "yyyy-mm-dd" if value.time() == time(0) else "yyyy-mm-dd hh:mm:ss"
+        cell.number_format = (
+            f"yyyy{date_separator}mm{date_separator}dd"
+            if value.time() == time(0)
+            else f"yyyy{date_separator}mm{date_separator}dd hh:mm:ss"
+        )
     elif isinstance(value, date):
-        cell.number_format = "yyyy-mm-dd"
+        cell.number_format = f"yyyy{date_separator}mm{date_separator}dd"
     elif isinstance(value, time):
         cell.number_format = "hh:mm:ss"
 
@@ -277,7 +281,7 @@ def build_standard_workbook(standard):
 
     for row_number, values in enumerate(rows, start=3):
         for col_number, value in enumerate(values, start=1):
-            write_cell(sheet.cell(row=row_number, column=col_number), value)
+            write_cell(sheet.cell(row=row_number, column=col_number), value, date_separator="/")
 
     format_standard_sheet(sheet, standard["headers"], rows)
 

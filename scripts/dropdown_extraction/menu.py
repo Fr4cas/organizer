@@ -1,8 +1,9 @@
-
+﻿
 
 
 from scripts.dropdown_extraction.workbook_selector import (
-    pick_workbook,
+    pick_workbooks,
+    add_workbooks,
     load_workbook_file,
     select_worksheet,
     close_workbook,
@@ -11,7 +12,17 @@ from scripts.dropdown_extraction.workbook_selector import (
 from scripts.dropdown_extraction.dropdown_detector import detect_dropdowns
 from scripts.dropdown_extraction.autofilter_detector import detect_autofilters
 from scripts.dropdown_extraction.extractor import extract_records
-from scripts.dropdown_extraction.standardizer import standardize_records
+from scripts.dropdown_extraction.standardizer import standardize_worksheet
+from scripts.dropdown_extraction.batch_processor import (
+    consolidate_original,
+    consolidate_standard,
+    original_format_problem,
+    processed_results,
+    standard_gaps,
+    summarise_batch,
+    unprocessed_result,
+    workbook_result
+)
 from scripts.dropdown_extraction.exporter import (
     build_export_name,
     default_output_dir,
@@ -27,7 +38,7 @@ from scripts.dropdown_extraction.exporter import (
 # --------------------------------------------------
 
 MENU_OPTIONS = {
-    "1": "Run dropdown extraction",
+    "1": "Run extraction",
     "Q": "Quit",
 }
 
@@ -111,12 +122,18 @@ def run_extraction(worksheet, column):
 
     print(f"\nExtraction confirmed. {count} records ready for export.")
 
-    return {
+    result = {
         "worksheet": worksheet.title,
         "column": column["header"],
         "value": selected["display"],
+        "header_row": column["region"]["header_row"],
         **extraction
     }
+
+    # Built while the workbook is still open, so mapped columns outside the filter range can be read
+    result["standard"] = standardize_worksheet(worksheet, result)
+
+    return result
 
 
 # --------------------------------------------------
@@ -360,10 +377,15 @@ def run_export_menu(extraction):
     )
 
     if standard:
-        payload = standardize_records(extraction)
+        payload = extraction["standard"]
         print_unmatched_fields(payload["unmatched"])
     else:
         payload = extraction
+
+    run_export_destination(payload, file_name, standard)
+
+
+def run_export_destination(payload, file_name, standard):
 
     while True:
 
@@ -415,48 +437,272 @@ def run_export_menu(extraction):
 
 
 # --------------------------------------------------
-# 7. Workbook and worksheet selection
+# 7. Consolidated export
 # --------------------------------------------------
 
-def run_workbook_selection():
+def print_consolidated_export_formats():
 
-    path = pick_workbook()
+    print("\nEXPORT FORMAT\n")
+    print("[1] Standardised consolidated export")
+    print("[2] Original format export (only when all workbooks have the same columns)")
+    print("[3] Cancel export")
 
-    if path is None:
-        print("No workbook selected.")
-        return None
 
-    print(f"\nSelected workbook: {path.name}")
-    print(f"Full path: {path}")
+def run_consolidated_export(results):
+
+    while True:
+
+        print_consolidated_export_formats()
+
+        choice = input("\nSelect option: ").strip().upper()
+
+        if choice == "3":
+            print("Export cancelled.")
+            return
+
+        if choice == "1":
+            standard = True
+            break
+
+        if choice == "2":
+
+            problem = original_format_problem(results)
+
+            if problem:
+                print(f"Original format export is not available: {problem}")
+                continue
+
+            standard = False
+            break
+
+        print("Invalid choice.")
+
+    processed = processed_results(results)
+    payload = consolidate_standard(results) if standard else consolidate_original(results)
+
+    file_name = build_export_name(
+        f"consolidated_{len(processed)}_workbooks",
+        "",
+        "",
+        suffix="_standard" if standard else ""
+    )
+
+    run_export_destination(payload, file_name, standard)
+
+
+# --------------------------------------------------
+# 8. Workbook selection
+# --------------------------------------------------
+
+def print_workbook_list(title, paths):
+
+    print(f"\n{title}\n")
+
+    for number, path in enumerate(paths, start=1):
+        print(f"[{number}] {path.name}")
+        print(f"    {path}")
+
+
+def ask_yes_no(question):
+
+    while True:
+
+        answer = input(question).strip().upper()
+
+        if answer == "Y":
+            return True
+
+        if answer == "N":
+            return False
+
+        print("Please enter Y or N.")
+
+
+def select_workbooks():
+
+    selected = []
+
+    print("\nSELECT WORKBOOKS")
+
+    while True:
+
+        print(f"\nSelect {'another' if selected else 'the first'} workbook...")
+
+        picked = pick_workbooks()
+
+        if not picked:
+
+            # Cancelling with nothing selected ends the workflow; otherwise the selection is kept
+            if not selected:
+                print("No workbooks selected.")
+                return []
+
+            print("No workbook added.")
+
+        else:
+
+            added, duplicates = add_workbooks(selected, picked)
+
+            for path in duplicates:
+                print(f"Already selected, not added again: {path.name}")
+
+        print_workbook_list("SELECTED WORKBOOKS", selected)
+
+        if not ask_yes_no("\nAdd another workbook? (Y/N): "):
+            return selected
+
+
+def open_sources(paths):
+
+    sources = []
+
+    for path in paths:
+
+        source = {"name": path.name, "path": path, "workbook": None, "reason": None}
+
+        try:
+            source["workbook"] = load_workbook_file(path)
+        except WorkbookLoadError as error:
+            source["reason"] = f"could not be loaded: {error}"
+
+        sources.append(source)
+
+    return sources
+
+
+def close_sources(sources):
+
+    for source in sources:
+        if source["workbook"] is not None:
+            close_workbook(source["workbook"])
+
+
+# --------------------------------------------------
+# 9. Workbook processing and summary
+# --------------------------------------------------
+
+def process_workbook(source, number, total):
+
+    print(f"\nWORKBOOK {number} of {total}: {source['name']}")
+    print(f"Full path: {source['path']}")
+
+    if source["workbook"] is None:
+        print(f"Skipped: {source['reason']}")
+        return unprocessed_result(source, "skipped", source["reason"])
 
     try:
-        workbook = load_workbook_file(path)
-    except WorkbookLoadError as error:
-        print(f"Could not load workbook: {error}")
-        return None
 
-    try:
-        worksheet = select_worksheet(workbook)
+        worksheet = select_worksheet(source["workbook"])
 
         if worksheet is None:
-            print("Worksheet selection cancelled.")
-            return None
+            print("Skipped: no worksheet selected.")
+            return unprocessed_result(source, "skipped", "no worksheet selected")
 
         print(f"\nSelected worksheet: {worksheet.title}")
-        print("Workbook loaded successfully.")
 
         extraction = run_filter_method_selection(worksheet)
 
-        if extraction:
-            extraction["workbook"] = path.stem
-            run_export_menu(extraction)
+    except Exception as error:
 
-    finally:
-        close_workbook(workbook)
+        # A failing workbook is reported and the remaining workbooks are still processed
+        print(f"Failed: {error}")
+        return unprocessed_result(source, "failed", f"unexpected error: {error}")
+
+    if not extraction:
+        print("Skipped: no extraction confirmed.")
+        return unprocessed_result(source, "skipped", "no extraction confirmed")
+
+    extraction["workbook"] = source["path"].stem
+
+    return workbook_result(source, extraction)
+
+
+def print_extraction_summary(results):
+
+    summary = summarise_batch(results)
+
+    print("\nEXTRACTION SUMMARY")
+    print(f"\nWorkbooks selected: {summary['selected']}")
+    print(f"Workbooks processed: {summary['processed']}")
+    print(f"Workbooks not processed: {summary['not_processed']}")
+    print("\nRecords per workbook:")
+
+    for number, result in enumerate(results, start=1):
+
+        if result["status"] == "processed":
+
+            extraction = result["extraction"]
+
+            print(
+                f"  [{number}] {result['name']} ({result['worksheet']}, "
+                f"{extraction['column']} = {extraction['value']}): {len(result['records'])} records"
+            )
+
+        else:
+            print(f"  [{number}] {result['name']}: {result['status'].upper()} - {result['reason']}")
+
+    print(f"\nTotal extracted records: {summary['records']}")
+
+    gaps = standard_gaps(results)
+
+    if gaps:
+        print("\nStandardised fields not found (blank for that workbook's records):")
+
+        for gap in gaps:
+            print(f"  {gap['name']}: {gap['field']} <- {gap['source']} ({gap['reason']})")
 
 
 # --------------------------------------------------
-# 8. Interactive loop
+# 10. Extraction session
+# --------------------------------------------------
+
+def run_extraction_session():
+
+    paths = select_workbooks()
+
+    if not paths:
+        return
+
+    print_workbook_list("FINAL WORKBOOK SELECTION", paths)
+    print(f"\nTotal workbooks selected: {len(paths)}")
+
+    if not ask_yes_no("\nContinue with these workbooks? (Y/N): "):
+        print("Extraction cancelled.")
+        return
+
+    print("\nStarting extraction...")
+
+    sources = open_sources(paths)
+
+    try:
+        results = [
+            process_workbook(source, number, len(sources))
+            for number, source in enumerate(sources, start=1)
+        ]
+    finally:
+        close_sources(sources)
+
+    print_extraction_summary(results)
+
+    summary = summarise_batch(results)
+
+    if summary["processed"] == 0:
+        print("\nNo workbook was processed. Nothing to export.")
+        return
+
+    if summary["records"] == 0:
+        print("\nNo records were extracted from any workbook. No export was created.")
+        return
+
+    # A single workbook uses the same export as before; several workbooks are consolidated
+    if summary["processed"] == 1:
+        run_export_menu(processed_results(results)[0]["extraction"])
+    else:
+        run_consolidated_export(results)
+
+
+# --------------------------------------------------
+# 11. Interactive loop
 # --------------------------------------------------
 
 def run_menu():
@@ -471,7 +717,7 @@ def run_menu():
             return
 
         if choice == "1":
-            run_workbook_selection()
+            run_extraction_session()
 
         else:
             print("Invalid choice.")

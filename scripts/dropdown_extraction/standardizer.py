@@ -8,7 +8,7 @@ TARGET_FIELDS = [
     {"column": "E", "field": "fromObj", "header": "發文機關", "source": "來文單位"},
     {"column": "F", "field": "docuType", "header": "文別", "source": "正、副本"},
     {"column": "G", "field": "pSubject", "header": "主旨", "source": "主旨"},
-    {"column": "H", "field": "deptCode", "header": "收文部門", "source": "地形別"},
+    {"column": "H", "field": "deptCode", "header": "收文部門", "source": "工地別"},
 ]
 
 
@@ -30,6 +30,19 @@ def find_source_index(headers, source_header):
     return matches[0], None
 
 
+def find_target_index(headers, target):
+
+    index, reason = find_source_index(headers, target["source"])
+
+    # The fallback is tried only when the configured heading is absent; an ambiguous heading is never replaced
+    if reason != "source column not found" or target["header"] == target["source"]:
+        return index, reason, target["source"]
+
+    index, reason = find_source_index(headers, target["header"])
+
+    return index, reason, f"{target['source']} or {target['header']}"
+
+
 def map_target_fields(headers):
 
     mapping = []
@@ -37,12 +50,12 @@ def map_target_fields(headers):
 
     for target in TARGET_FIELDS:
 
-        index, reason = find_source_index(headers, target["source"])
+        index, reason, label = find_target_index(headers, target)
 
         mapping.append(index)
 
         if reason:
-            unmatched.append({"field": target["field"], "source": target["source"], "reason": reason})
+            unmatched.append({"field": target["field"], "source": label, "reason": reason})
 
     return mapping, unmatched
 
@@ -50,6 +63,18 @@ def map_target_fields(headers):
 # --------------------------------------------------
 # 2. Record transformation
 # --------------------------------------------------
+
+def build_template(worksheet_name, records, unmatched):
+
+    # The output always has the same eight fields in the same order, whatever the source columns were
+    return {
+        "worksheet": worksheet_name,
+        "headers": [target["field"] for target in TARGET_FIELDS],
+        "chinese_headers": [target["header"] for target in TARGET_FIELDS],
+        "records": records,
+        "unmatched": unmatched
+    }
+
 
 def standardize_records(extraction):
 
@@ -64,12 +89,51 @@ def standardize_records(extraction):
             for index in mapping
         ]
 
-        records.append({"row": record["row"], "values": values})
+        # Other keys such as the source workbook name travel with the record
+        records.append({**record, "values": values})
 
-    return {
-        "worksheet": extraction["worksheet"],
-        "headers": [target["field"] for target in TARGET_FIELDS],
-        "chinese_headers": [target["header"] for target in TARGET_FIELDS],
-        "records": records,
-        "unmatched": unmatched
-    }
+    return build_template(extraction["worksheet"], records, unmatched)
+
+
+# --------------------------------------------------
+# 3. Whole-sheet standardisation
+# --------------------------------------------------
+
+def read_sheet_headers(worksheet, header_row):
+
+    headers = []
+
+    # Every column of the sheet is searched, not only the filter range, so a source column is never missed
+    for col in range(1, worksheet.max_column + 1):
+
+        value = worksheet.cell(row=header_row, column=col).value
+
+        if value is None or str(value).strip() == "":
+            headers.append(None)
+        else:
+            headers.append(str(value).strip())
+
+    return headers
+
+
+def standardize_worksheet(worksheet, extraction):
+
+    # Without a header row (e.g. a Data Validation region on row 1) only the extracted columns are available
+    if extraction["header_row"] is None:
+        return standardize_records(extraction)
+
+    headers = read_sheet_headers(worksheet, extraction["header_row"])
+    mapping, unmatched = map_target_fields(headers)
+
+    records = []
+
+    for record in extraction["records"]:
+
+        values = [
+            worksheet.cell(row=record["row"], column=index + 1).value if index is not None else None
+            for index in mapping
+        ]
+
+        records.append({**record, "values": values})
+
+    return build_template(extraction["worksheet"], records, unmatched)
