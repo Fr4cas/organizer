@@ -5,14 +5,15 @@ from scripts.dropdown_extraction.workbook_selector import (
     pick_workbooks,
     add_workbooks,
     load_workbook_file,
+    load_values_workbook,
     select_worksheets,
     ask_yes_no,
     close_workbook,
     WorkbookLoadError
 )
 from scripts.dropdown_extraction.dropdown_detector import detect_dropdowns
-from scripts.dropdown_extraction.autofilter_detector import detect_autofilters
-from scripts.dropdown_extraction.extractor import extract_records
+from scripts.dropdown_extraction.autofilter_detector import detect_autofilters, find_uncached_formulas
+from scripts.dropdown_extraction.extractor import attach_number_formats, extract_records
 from scripts.dropdown_extraction.standardizer import standardize_worksheet
 from scripts.dropdown_extraction.batch_processor import (
     consolidate_original,
@@ -97,7 +98,7 @@ def print_extraction_preview(worksheet, column, selected, count):
     print(f"\nMatching records: {count}")
 
 
-def run_extraction(worksheet, column):
+def run_extraction(worksheet, column, keep_formats=False):
 
     if not column["values"]:
         print("\nNo values are available in this column.")
@@ -124,6 +125,10 @@ def run_extraction(worksheet, column):
 
     print(f"\nExtraction confirmed. {count} records ready for export.")
 
+    # AutoFilter extraction keeps each cell's source number format for export
+    if keep_formats:
+        attach_number_formats(worksheet, extraction, column["region"]["min_col"])
+
     result = {
         "worksheet": worksheet.title,
         "column": column["header"],
@@ -133,7 +138,7 @@ def run_extraction(worksheet, column):
     }
 
     # Built while the workbook is still open, so mapped columns outside the filter range can be read
-    result["standard"] = standardize_worksheet(worksheet, result)
+    result["standard"] = standardize_worksheet(worksheet, result, keep_formats=keep_formats)
 
     return result
 
@@ -230,21 +235,51 @@ def select_autofilter_column(columns):
         print("Invalid column number.")
 
 
-def run_autofilter_selection(worksheet):
+def report_uncached_formulas(formula_worksheet, values_worksheet, columns):
 
-    result = detect_autofilters(worksheet)
+    regions = {id(column["region"]): column["region"] for column in columns}.values()
 
-    if not result["columns"]:
-        print("\nNo AutoFilter or Excel Table filters found in this worksheet.")
-        return None
+    cells = [
+        coordinate
+        for region in regions
+        for coordinate in find_uncached_formulas(formula_worksheet, values_worksheet, region)
+    ]
 
-    column = select_autofilter_column(result["columns"])
+    if cells:
+        shown = ", ".join(cells[:20])
+        more = " ..." if len(cells) > 20 else ""
+        print(
+            f"\nWARNING: {len(cells)} formula cell(s) have no calculated result in the file "
+            f"and appear blank: {shown}{more}"
+        )
 
-    if column is None:
-        print("Filter column selection cancelled.")
-        return None
 
-    return run_extraction(worksheet, column)
+def run_autofilter_selection(worksheet, source):
+
+    # Calculated results come from a second, data-only instance. It is used only for this AutoFilter extraction
+    values_workbook = load_values_workbook(source["path"])
+
+    try:
+        values_worksheet = values_workbook[worksheet.title]
+
+        result = detect_autofilters(values_worksheet)
+
+        if not result["columns"]:
+            print("\nNo AutoFilter or Excel Table filters found in this worksheet.")
+            return None
+
+        report_uncached_formulas(worksheet, values_worksheet, result["columns"])
+
+        column = select_autofilter_column(result["columns"])
+
+        if column is None:
+            print("Filter column selection cancelled.")
+            return None
+
+        return run_extraction(values_worksheet, column, keep_formats=True)
+
+    finally:
+        close_workbook(values_workbook)
 
 
 # --------------------------------------------------
@@ -259,7 +294,7 @@ def print_filter_methods():
     print("[B] Back")
 
 
-def run_filter_method_selection(worksheet):
+def run_filter_method_selection(worksheet, source):
 
     while True:
 
@@ -271,7 +306,7 @@ def run_filter_method_selection(worksheet):
             return None
 
         if choice == "1":
-            extraction = run_autofilter_selection(worksheet)
+            extraction = run_autofilter_selection(worksheet, source)
 
         elif choice == "2":
             extraction = run_dropdown_selection(worksheet)
@@ -573,7 +608,7 @@ def process_worksheet(source, worksheet, number, total):
     print(f"\nWORKSHEET {number} of {total}: {worksheet.title}")
 
     try:
-        extraction = run_filter_method_selection(worksheet)
+        extraction = run_filter_method_selection(worksheet, source)
 
     except Exception as error:
 

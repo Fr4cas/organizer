@@ -61,13 +61,54 @@ def read_header(worksheet, filter_range, col, index, header_row):
     return get_column_letter(col)
 
 
+def find_data_end(worksheet, filter_range, bounds):
+
+    # Data that continues below the stored range is part of the same block that Excel's AutoFilter covers.
+    # Only a sheet AutoFilter is extended; a Table keeps its stored end and totals row
+    stored_last = bounds.max_row
+
+    if filter_range["source"] != "AutoFilter" or stored_last >= worksheet.max_row:
+        return stored_last
+
+    table_blocks = [CellRange(table.ref) for table in worksheet.tables.values()]
+
+    last_row = stored_last
+
+    rows = worksheet.iter_rows(
+        min_row=stored_last + 1,
+        max_row=worksheet.max_row,
+        min_col=bounds.min_col,
+        max_col=bounds.max_col,
+        values_only=True
+    )
+
+    for row_number, values in enumerate(rows, start=stored_last + 1):
+
+        # A blank row across the filter's columns ends the block, so notes or later data are not absorbed
+        if all(value is None or value == "" for value in values):
+            break
+
+        # Another table on the sheet is never absorbed into this filter's range
+        if any(
+            block.min_row <= row_number <= block.max_row
+            and block.min_col <= bounds.max_col
+            and bounds.min_col <= block.max_col
+            for block in table_blocks
+        ):
+            break
+
+        last_row = row_number
+
+    return last_row
+
+
 def build_filter_columns(worksheet, filter_range):
 
     bounds = CellRange(filter_range["ref"])
 
     header_row = bounds.min_row if filter_range["header_rows"] else None
     first_row = bounds.min_row + filter_range["header_rows"]
-    last_row = bounds.max_row - filter_range["totals_rows"]
+    last_row = find_data_end(worksheet, filter_range, bounds) - filter_range["totals_rows"]
 
     has_data = last_row >= first_row
 
@@ -144,3 +185,38 @@ def detect_autofilters(worksheet):
         columns.extend(build_filter_columns(worksheet, filter_range))
 
     return {"columns": columns}
+
+
+# --------------------------------------------------
+# 5. Formula results missing from the file
+# --------------------------------------------------
+
+def find_uncached_formulas(formula_worksheet, values_worksheet, region):
+
+    # A formula cell whose calculated result is not stored reads as None and would otherwise look like a blank cell
+    uncached = []
+
+    for first, last in region["row_spans"]:
+
+        formula_rows = formula_worksheet.iter_rows(
+            min_row=first,
+            max_row=last,
+            min_col=region["min_col"],
+            max_col=region["max_col"]
+        )
+
+        value_rows = values_worksheet.iter_rows(
+            min_row=first,
+            max_row=last,
+            min_col=region["min_col"],
+            max_col=region["max_col"],
+            values_only=True
+        )
+
+        for formula_row, value_row in zip(formula_rows, value_rows):
+            for cell, value in zip(formula_row, value_row):
+
+                if value is None and isinstance(cell.value, str) and cell.value.startswith("="):
+                    uncached.append(cell.coordinate)
+
+    return uncached

@@ -121,6 +121,16 @@ def load_workbook_file(path):
         raise WorkbookLoadError(f"The workbook is corrupted or could not be read: {error}")
 
 
+def load_values_workbook(path):
+
+    # Calculated results of formula cells. Used only for AutoFilter extraction and never saved
+    try:
+        return openpyxl.load_workbook(path, data_only=True)
+
+    except Exception as error:
+        raise WorkbookLoadError(f"The calculated values could not be read: {error}")
+
+
 def close_workbook(workbook):
 
     workbook.close()

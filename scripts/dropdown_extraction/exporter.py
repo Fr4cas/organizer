@@ -157,7 +157,7 @@ def safe_sheet_title(name):
     return cleaned or "Sheet"
 
 
-def write_cell(cell, value, date_separator="-"):
+def write_cell(cell, value, date_separator="-", number_format=None):
 
     cell.value = value
 
@@ -165,7 +165,10 @@ def write_cell(cell, value, date_separator="-"):
     if isinstance(value, str) and value.startswith("="):
         cell.data_type = "s"
 
-    if isinstance(value, datetime):
+    # The source workbook's own format wins when there is one; otherwise the default date formats apply
+    if number_format and number_format != "General":
+        cell.number_format = number_format
+    elif isinstance(value, datetime):
         cell.number_format = (
             f"yyyy{date_separator}mm{date_separator}dd"
             if value.time() == time(0)
@@ -209,11 +212,14 @@ def build_workbook(extraction):
 
     headers = extraction["headers"]
     rows = [record["values"] for record in extraction["records"]]
+    formats = [record.get("formats") for record in extraction["records"]]
 
     # Header is row 1, so no empty rows come before it
     for row_number, values in enumerate([headers, *rows], start=1):
+        row_formats = formats[row_number - 2] if row_number > 1 else None
         for col_number, value in enumerate(values, start=1):
-            write_cell(sheet.cell(row=row_number, column=col_number), value)
+            number_format = row_formats[col_number - 1] if row_formats else None
+            write_cell(sheet.cell(row=row_number, column=col_number), value, number_format=number_format)
 
     format_sheet(sheet, headers, rows)
 
@@ -271,6 +277,7 @@ def build_standard_workbook(standard):
     sheet.title = safe_sheet_title(standard["worksheet"])
 
     rows = [record["values"] for record in standard["records"]]
+    formats = [record.get("formats") for record in standard["records"]]
 
     # Row 1 holds the English field names and row 2 the Chinese headers; data starts in row 3
     for col_number, value in enumerate(standard["headers"], start=1):
@@ -280,8 +287,15 @@ def build_standard_workbook(standard):
         write_cell(sheet.cell(row=2, column=col_number), value)
 
     for row_number, values in enumerate(rows, start=3):
+        row_formats = formats[row_number - 3]
         for col_number, value in enumerate(values, start=1):
-            write_cell(sheet.cell(row=row_number, column=col_number), value, date_separator="/")
+            number_format = row_formats[col_number - 1] if row_formats else None
+            write_cell(
+                sheet.cell(row=row_number, column=col_number),
+                value,
+                date_separator="/",
+                number_format=number_format
+            )
 
     format_standard_sheet(sheet, standard["headers"], rows)
 

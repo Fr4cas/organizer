@@ -116,7 +116,7 @@ def read_sheet_headers(worksheet, header_row):
     return headers
 
 
-def standardize_worksheet(worksheet, extraction):
+def standardize_worksheet(worksheet, extraction, keep_formats=False):
 
     # Without a header row (e.g. a Data Validation region on row 1) only the extracted columns are available
     if extraction["header_row"] is None:
@@ -134,6 +134,15 @@ def standardize_worksheet(worksheet, extraction):
             for index in mapping
         ]
 
-        records.append({**record, "values": values})
+        standard_record = {**record, "values": values}
+
+        # Only the AutoFilter path asks for source formats; other paths keep their output unchanged
+        if keep_formats:
+            standard_record["formats"] = [
+                worksheet.cell(row=record["row"], column=index + 1).number_format if index is not None else None
+                for index in mapping
+            ]
+
+        records.append(standard_record)
 
     return build_template(extraction["worksheet"], records, unmatched)
