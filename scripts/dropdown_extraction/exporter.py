@@ -44,6 +44,7 @@ THIN_BORDER = Border(
 STANDARD_SUBJECT_FIELD = "pSubject"
 STANDARD_SUBJECT_WIDTH = 60
 STANDARD_MAX_WIDTH = 30
+RECEIPT_HEADERS = ("收文日編號", "收文單號")
 
 
 class ExportError(Exception):
@@ -157,6 +158,45 @@ def safe_sheet_title(name):
     return cleaned or "Sheet"
 
 
+def format_formula_receipt(value):
+
+    # A calculated receipt number is YYMMDD followed by a sequence of two or three digits.
+    # The sequence is read as a number and written with at least two digits (250701009 -> 250701-09)
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+
+    if isinstance(value, bool):
+        return None
+
+    if isinstance(value, int):
+        text = str(value)
+    elif isinstance(value, str):
+        text = value
+    else:
+        return None
+
+    # Anything that is not eight or nine ASCII digits is left unchanged (this also rejects negatives)
+    if len(text) not in (8, 9) or not (text.isascii() and text.isdigit()):
+        return None
+
+    date_part = text[:6]
+    sequence_number = int(text[6:])
+
+    return f"{date_part}-{sequence_number:02d}"
+
+
+def receipt_cell_value(value, number_format, correct_receipt_numbers):
+
+    # The user's choice alone decides whether a receipt number is corrected; formula status does not
+    if correct_receipt_numbers:
+        formatted = format_formula_receipt(value)
+
+        if formatted is not None:
+            return formatted, "@"
+
+    return value, number_format
+
+
 def write_cell(cell, value, date_separator="-", number_format=None):
 
     cell.value = value
@@ -214,11 +254,24 @@ def build_workbook(extraction):
     rows = [record["values"] for record in extraction["records"]]
     formats = [record.get("formats") for record in extraction["records"]]
 
+    # Each record carries its own extraction's choice; a single extraction falls back to its own setting
+    corrections = [
+        record.get("correct_receipt_numbers", extraction.get("correct_receipt_numbers", False))
+        for record in extraction["records"]
+    ]
+
+    # The receipt number column is found by either of its headers, not by position; ambiguous matches are left alone
+    receipt_matches = [index for index, header in enumerate(headers) if header in RECEIPT_HEADERS]
+    receipt_index = receipt_matches[0] if len(receipt_matches) == 1 else None
+
     # Header is row 1, so no empty rows come before it
     for row_number, values in enumerate([headers, *rows], start=1):
         row_formats = formats[row_number - 2] if row_number > 1 else None
+        correct = corrections[row_number - 2] if row_number > 1 else False
         for col_number, value in enumerate(values, start=1):
             number_format = row_formats[col_number - 1] if row_formats else None
+            if col_number - 1 == receipt_index:
+                value, number_format = receipt_cell_value(value, number_format, correct)
             write_cell(sheet.cell(row=row_number, column=col_number), value, number_format=number_format)
 
     format_sheet(sheet, headers, rows)
@@ -279,6 +332,12 @@ def build_standard_workbook(standard):
     rows = [record["values"] for record in standard["records"]]
     formats = [record.get("formats") for record in standard["records"]]
 
+    # Each record carries its own extraction's choice; a single extraction falls back to the standard payload setting
+    corrections = [
+        record.get("correct_receipt_numbers", standard.get("correct_receipt_numbers", False))
+        for record in standard["records"]
+    ]
+
     # Row 1 holds the English field names and row 2 the Chinese headers; data starts in row 3
     for col_number, value in enumerate(standard["headers"], start=1):
         write_cell(sheet.cell(row=1, column=col_number), value)
@@ -286,10 +345,14 @@ def build_standard_workbook(standard):
     for col_number, value in enumerate(standard["chinese_headers"], start=1):
         write_cell(sheet.cell(row=2, column=col_number), value)
 
+    # recvNum is always the first standard column, so only that column can be a corrected receipt number
     for row_number, values in enumerate(rows, start=3):
         row_formats = formats[row_number - 3]
+        correct = corrections[row_number - 3]
         for col_number, value in enumerate(values, start=1):
             number_format = row_formats[col_number - 1] if row_formats else None
+            if col_number == 1:
+                value, number_format = receipt_cell_value(value, number_format, correct)
             write_cell(
                 sheet.cell(row=row_number, column=col_number),
                 value,

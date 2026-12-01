@@ -1,4 +1,6 @@
 
+from scripts.dropdown_extraction.extractor import is_formula_cell
+
 # Target structure and source mapping. Source columns are matched by header text, never by position.
 TARGET_FIELDS = [
     {"column": "A", "field": "recvNum", "header": "收文單號", "source": "收文日編號"},
@@ -64,7 +66,7 @@ def map_target_fields(headers):
 # 2. Record transformation
 # --------------------------------------------------
 
-def build_template(worksheet_name, records, unmatched):
+def build_template(worksheet_name, records, unmatched, correct_receipt_numbers=False):
 
     # The output always has the same eight fields in the same order, whatever the source columns were
     return {
@@ -72,7 +74,8 @@ def build_template(worksheet_name, records, unmatched):
         "headers": [target["field"] for target in TARGET_FIELDS],
         "chinese_headers": [target["header"] for target in TARGET_FIELDS],
         "records": records,
-        "unmatched": unmatched
+        "unmatched": unmatched,
+        "correct_receipt_numbers": correct_receipt_numbers
     }
 
 
@@ -92,7 +95,12 @@ def standardize_records(extraction):
         # Other keys such as the source workbook name travel with the record
         records.append({**record, "values": values})
 
-    return build_template(extraction["worksheet"], records, unmatched)
+    return build_template(
+        extraction["worksheet"],
+        records,
+        unmatched,
+        extraction.get("correct_receipt_numbers", False)
+    )
 
 
 # --------------------------------------------------
@@ -116,7 +124,7 @@ def read_sheet_headers(worksheet, header_row):
     return headers
 
 
-def standardize_worksheet(worksheet, extraction, keep_formats=False):
+def standardize_worksheet(worksheet, extraction, keep_formats=False, formula_worksheet=None):
 
     # Without a header row (e.g. a Data Validation region on row 1) only the extracted columns are available
     if extraction["header_row"] is None:
@@ -143,6 +151,18 @@ def standardize_worksheet(worksheet, extraction, keep_formats=False):
                 for index in mapping
             ]
 
+        # Formula status is read from the original workbook at each mapped source column
+        if formula_worksheet is not None:
+            standard_record["is_formula"] = [
+                is_formula_cell(formula_worksheet.cell(row=record["row"], column=index + 1)) if index is not None else False
+                for index in mapping
+            ]
+
         records.append(standard_record)
 
-    return build_template(extraction["worksheet"], records, unmatched)
+    return build_template(
+        extraction["worksheet"],
+        records,
+        unmatched,
+        extraction.get("correct_receipt_numbers", False)
+    )

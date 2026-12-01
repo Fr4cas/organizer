@@ -89,6 +89,35 @@ def select_value(values):
         print("Invalid value number.")
 
 
+def ask_receipt_correction(count):
+
+    print("\n" + "-" * 40)
+    print("RECEIPT NUMBER CORRECTION")
+    print("-" * 40)
+
+    print(
+        f"\nWould you like to correct receipt numbers "
+        f"in these {count} extracted records?"
+    )
+
+    print("\n[Y] Yes, correct receipt numbers")
+    print("[N] No, keep original receipt numbers")
+
+    while True:
+
+        choice = input("\nSelect option (Y/N): ").strip().upper()
+
+        if choice == "Y":
+            print("\nReceipt number correction enabled.")
+            return True
+
+        if choice == "N":
+            print("\nReceipt number correction disabled.")
+            return False
+
+        print("Invalid choice. Please enter Y or N.")
+
+
 def print_extraction_preview(worksheet, column, selected, count):
 
     print("\nEXTRACTION PREVIEW")
@@ -98,7 +127,7 @@ def print_extraction_preview(worksheet, column, selected, count):
     print(f"\nMatching records: {count}")
 
 
-def run_extraction(worksheet, column, keep_formats=False):
+def run_extraction(worksheet, column, keep_formats=False, formula_worksheet=None):
 
     if not column["values"]:
         print("\nNo values are available in this column.")
@@ -125,20 +154,29 @@ def run_extraction(worksheet, column, keep_formats=False):
 
     print(f"\nExtraction confirmed. {count} records ready for export.")
 
+    # The user chooses once per confirmed extraction whether receipt numbers are corrected
+    correct_receipt_numbers = ask_receipt_correction(count)
+
     # AutoFilter extraction keeps each cell's source number format for export
     if keep_formats:
-        attach_number_formats(worksheet, extraction, column["region"]["min_col"])
+        attach_number_formats(worksheet, extraction, column["region"]["min_col"], formula_worksheet)
 
     result = {
         "worksheet": worksheet.title,
         "column": column["header"],
         "value": selected["display"],
         "header_row": column["region"]["header_row"],
+        "correct_receipt_numbers": correct_receipt_numbers,
         **extraction
     }
 
     # Built while the workbook is still open, so mapped columns outside the filter range can be read
-    result["standard"] = standardize_worksheet(worksheet, result, keep_formats=keep_formats)
+    result["standard"] = standardize_worksheet(
+        worksheet,
+        result,
+        keep_formats=keep_formats,
+        formula_worksheet=formula_worksheet
+    )
 
     return result
 
@@ -276,7 +314,7 @@ def run_autofilter_selection(worksheet, source):
             print("Filter column selection cancelled.")
             return None
 
-        return run_extraction(values_worksheet, column, keep_formats=True)
+        return run_extraction(values_worksheet, column, keep_formats=True, formula_worksheet=worksheet)
 
     finally:
         close_workbook(values_workbook)

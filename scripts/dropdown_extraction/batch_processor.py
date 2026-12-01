@@ -104,12 +104,14 @@ def original_format_problem(results):
 
 def attribute(record, result):
 
-    # Internal attribution only; the exported template does not include these keys
+    # Internal attribution only; the exported template does not include these keys.
+    # The correction choice belongs to the extraction, so it is kept per record for consolidated exports
     return {
         **record,
         "source": result["name"],
         "source_path": result["path"],
-        "source_worksheet": result["worksheet"]
+        "source_worksheet": result["worksheet"],
+        "correct_receipt_numbers": result["extraction"].get("correct_receipt_numbers", False)
     }
 
 

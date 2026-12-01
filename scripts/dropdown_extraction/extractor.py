@@ -142,7 +142,13 @@ def extract_records(worksheet, column, selected):
     return {"headers": read_headers(worksheet, region), "records": records}
 
 
-def attach_number_formats(worksheet, extraction, min_col):
+def is_formula_cell(cell):
+
+    # openpyxl marks real formulas with data_type "f"; text that merely starts with "=" is stored as text
+    return cell.data_type == "f"
+
+
+def attach_number_formats(worksheet, extraction, min_col, formula_worksheet=None):
 
     # Each cell's source number format travels with its record, so receipt numbers and dates export as they display
     width = len(extraction["headers"])
@@ -152,3 +158,10 @@ def attach_number_formats(worksheet, extraction, min_col):
             worksheet.cell(row=record["row"], column=min_col + offset).number_format
             for offset in range(width)
         ]
+
+        # Formula status comes from the original workbook, because the data-only cell holds only the result
+        if formula_worksheet is not None:
+            record["is_formula"] = [
+                is_formula_cell(formula_worksheet.cell(row=record["row"], column=min_col + offset))
+                for offset in range(width)
+            ]
