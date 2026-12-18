@@ -323,11 +323,11 @@ def export_organized(file_path, result, inventory, filename_anomalies):
 
         anomalies.to_excel(
             writer,
-            sheet_name="Anomalies",
+            sheet_name="Excel問題",
             index=False
         )
 
-        anomaly_ws = writer.sheets["Anomalies"]
+        anomaly_ws = writer.sheets["Excel問題"]
 
         style_header_row(anomaly_ws)
 
@@ -354,10 +354,10 @@ def export_organized(file_path, result, inventory, filename_anomalies):
         # 4. Filename Anomalies sheet
         # ----------------------------------
 
-        write_table_sheet(writer, filename_anomalies, "Filename Anomalies", [60, 22, 30, 100], filter_column="C")
+        write_table_sheet(writer, filename_anomalies, "檔名問題", [60, 22, 30, 100], filter_column="C")
 
         add_choice_dropdown(
-            writer.sheets["Filename Anomalies"],
+            writer.sheets["檔名問題"],
             "C",
             FILENAME_TYPE_CHOICES + list(filename_anomalies["異常類型"])
         )
@@ -366,10 +366,10 @@ def export_organized(file_path, result, inventory, filename_anomalies):
         # 5. File Anomalies sheet
         # ----------------------------------
 
-        write_table_sheet(writer, file_anomalies, "File Anomalies", [60, 22, 22, 40, 50, 100], filter_column="D")
+        write_table_sheet(writer, file_anomalies, "比對", [60, 22, 22, 40, 50, 100], filter_column="D")
 
         add_choice_dropdown(
-            writer.sheets["File Anomalies"],
+            writer.sheets["比對"],
             "D",
             FILE_TYPE_CHOICES + list(file_anomalies["異常類型"])
         )
