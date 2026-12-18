@@ -1,5 +1,6 @@
 
 import os
+import re
 import tempfile
 import tkinter as tk
 import unicodedata
@@ -45,6 +46,7 @@ STANDARD_SUBJECT_FIELD = "pSubject"
 STANDARD_SUBJECT_WIDTH = 60
 STANDARD_MAX_WIDTH = 30
 RECEIPT_HEADERS = ("收文日編號", "收文單號")
+RECEIPT_PREFIXED_PATTERN = re.compile(r"2300A-([0-9]{6})-([0-9]{3})")
 
 
 class ExportError(Exception):
@@ -167,6 +169,13 @@ def format_formula_receipt(value):
 
     if isinstance(value, bool):
         return None
+
+    # A 2300A- prefixed receipt number loses its prefix; the whole sequence is kept (2300A-111111-100 -> 111111-100)
+    if isinstance(value, str):
+        prefixed = RECEIPT_PREFIXED_PATTERN.fullmatch(value)
+
+        if prefixed:
+            return f"{prefixed.group(1)}-{int(prefixed.group(2)):02d}"
 
     if isinstance(value, int):
         text = str(value)
